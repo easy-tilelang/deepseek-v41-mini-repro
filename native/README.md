@@ -36,6 +36,16 @@ python "$NATIVE_DIR/executor_repro.py" --source "$MODEL_SOURCE" --dspark
 
 在共享 950PR 主机上曾遇到 HCCL 退组时报 `507018`。若设备日志同时显示 `libscatter_aicpu_kernel.so` 缺少 `HcclLaunchAicpuCacheEvictKernel`，请核对该设备实际加载的 AICPU 算子包与主机 CANN 版本。遇到退组异常时，入口会以非零状态退出。
 
+### 在 HCCL 拓扑探测依赖缺失时运行单卡 eager
+
+默认使用 HCCL。如果设备和算子可以正常使用，但 HCCL 初始化因无法加载 `libdcmi.so` 而失败，可显式选择本地通信路径。该路径用 CPU Gloo 进程组处理框架的 rank 查询，MoE dispatch 和 combine 直接在本卡传递张量，主模型和 DSpark 都跳过 MC2 通信域创建。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --comm-backend local
+```
+
+也可将 `all` 改为 `normal` 或 `dspark`。日志分别写入 `build/logs/normal_local.log` 和 `build/logs/dspark_local.log`，结果 JSON 的 `comm_backend` 为 `local`。该选项适用于单卡 eager，要求 PyTorch 支持 Gloo。图模式、TileLang 和参考对照命令使用默认的 HCCL 路径。直接运行 `executor_repro.py` 时也可传入 `--comm-backend local`。
+
 ## 在单卡上编译 decode
 
 图模式在 Ascend 950PR、CANN 9.3.0、PyTorch 2.12.0+cpu 和 torch-npu 2.12.0.post2 上验证。从仓库根目录运行下列命令，卡号换成已分配的物理卡。默认配方使用 eager。传入 `--exe-mode npugraph_ex` 后，预填充继续用 eager，执行器在预热期间用 `torch.compile(..., backend="npugraph_ex", fullgraph=True)` 编译 decode。单卡 MoE 在设备上完成本地专家路由。DSpark 会额外编译草稿模型的 decode。

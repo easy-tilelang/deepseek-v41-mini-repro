@@ -27,10 +27,16 @@ bash run_upstream_repro.sh
 ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh
 ```
 
-两种模式分别写入日志，可查看各自最后一行的 JSON。
+默认使用 HCCL。如果单卡环境的 HCCL 拓扑探测缺少 `libdcmi.so`，可以加 `--comm-backend local` 运行 eager。 [本地通信模式](native/README.md#在-hccl-拓扑探测依赖缺失时运行单卡-eager)
+
+按通信后端查看普通生成和 DSpark 日志的最后一行 JSON。只运行其中一个用例时，查看对应的日志文件。
 
 ```bash
+# 默认 HCCL
 tail -n 1 build/logs/normal.log build/logs/dspark.log
+
+# --comm-backend local
+tail -n 1 build/logs/normal_local.log build/logs/dspark_local.log
 ```
 
 要在单卡上编译并回放 decode，可运行 `ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh normal --exe-mode npugraph_ex`。将 `normal` 改为 `dspark` 可同时验证草稿模型的图回放。[图模式与验收字段](native/README.md#在单卡上编译-decode)

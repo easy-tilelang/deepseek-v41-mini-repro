@@ -24,13 +24,15 @@
 set -euo pipefail
 
 usage() {
-    echo "用法: bash ${0##*/} [normal|dspark|all] [--exe-mode eager|npugraph_ex|tilelang_ascendc|tilelang_pto]"
+    echo "用法: bash ${0##*/} [normal|dspark|all] [--exe-mode eager|npugraph_ex|tilelang_ascendc|tilelang_pto] [--comm-backend hccl|local]"
+    echo "通信默认使用 hccl。local 用于单卡 eager，且不能与参考对照参数一起使用。"
     echo "可选对照参数: --write-reference DIR 或 --compare-reference DIR"
     echo "默认按顺序运行普通生成和 DSpark。"
 }
 
 MODE=all
 EXE_MODE=eager
+COMM_BACKEND=hccl
 REFERENCE_ARGS=()
 while (( $# )); do
     case "$1" in
@@ -38,6 +40,11 @@ while (( $# )); do
         --exe-mode)
             case "${2:-}" in
                 eager|npugraph_ex|tilelang_ascendc|tilelang_pto) EXE_MODE=$2; shift 2 ;;
+                *) usage >&2; exit 2 ;;
+            esac ;;
+        --comm-backend)
+            case "${2:-}" in
+                hccl|local) COMM_BACKEND=$2; shift 2 ;;
                 *) usage >&2; exit 2 ;;
             esac ;;
         --write-reference|--compare-reference)
@@ -57,6 +64,11 @@ export OPS_CPU_NUMBER="${OPS_CPU_NUMBER:-32}"
 info() { printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+if [[ $COMM_BACKEND == local && ( $EXE_MODE != eager || ${#REFERENCE_ARGS[@]} -ne 0 ) ]]; then
+    echo "--comm-backend local 仅支持 eager，且不能与参考对照参数一起使用。" >&2
+    exit 2
+fi
 
 [[ -d "$NATIVE_DIR" ]] || die "未找到 $NATIVE_DIR (REPO_ROOT=$REPO_ROOT, 可用 REPO_ROOT 覆盖)"
 
@@ -164,10 +176,12 @@ run_repro() {
     local label=$1
     shift
     if [[ $EXE_MODE != eager ]]; then label="${label}_${EXE_MODE}"; fi
+    if [[ $COMM_BACKEND == local ]]; then label="${label}_local"; fi
     local log="$LOG_DIR/${label}.log"
     local rc=0 start=$SECONDS
-    info "运行 $label (日志: $log)..."
-    $PYTHON "$NATIVE_DIR/executor_repro.py" --source "$MODEL_SOURCE" --exe-mode "$EXE_MODE" "${REFERENCE_ARGS[@]}" "$@" 2>&1 | tee "$log" || rc=$?
+    info "运行 $label (通信: $COMM_BACKEND, 日志: $log)..."
+    $PYTHON "$NATIVE_DIR/executor_repro.py" --source "$MODEL_SOURCE" --exe-mode "$EXE_MODE" \
+        --comm-backend "$COMM_BACKEND" "${REFERENCE_ARGS[@]}" "$@" 2>&1 | tee "$log" || rc=$?
     local last
     last=$(grep -o '{"result".*}' "$log" | tail -1 || true)
     if [[ $rc -eq 0 && "${last:-}" == *'"result": "pass"'* ]]; then

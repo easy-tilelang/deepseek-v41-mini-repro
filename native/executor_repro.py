@@ -43,7 +43,7 @@ from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
-from executor.core.config import InferenceConfig
+from executor.core.config import CommManager, InferenceConfig
 from executor.core.forward_data_info import SamplingParams
 from executor.core.kv_cache import cache_utils
 from executor.offline.offline_inference import OfflineInference
@@ -137,6 +137,36 @@ def single_rank_moe(self, x, topk_ids, topk_weight, shared_expert_stream, moe_ev
     )
 
 
+@contextmanager
+def local_communication():
+    get_or_create_group = CommManager._get_or_create_group
+
+    def get_local_group(manager, group_config):
+        if group_config.name in ('moe_ep_group_mc2', 'dspark_moe_ep_group_mc2'):
+            # The fixture routes to local experts and never calls the MC2 kernels.
+            assert manager.config.world_size == 1
+            return None, None
+        return get_or_create_group(manager, group_config)
+
+    def dispatch_local(moe, tokens_per_expert, expanded_x, pertoken_scale):
+        assert moe.moe_ep_size == 1
+        # Match the gathered representation consumed by forward_expert.
+        if 'a4mxfloat4' in moe.gmm_quant_mode:
+            expanded_x = expanded_x.view(torch.float8_e4m3fn)
+        if 'mxfloat' in moe.gmm_quant_mode:
+            pertoken_scale = pertoken_scale.view(torch.float8_e8m0fnu)
+        return tokens_per_expert, expanded_x, pertoken_scale, None, None
+
+    def combine_local(moe, new_x, expanded_x, input_splits, output_splits):
+        assert moe.moe_ep_size == 1
+        return new_x
+
+    with patch.object(CommManager, '_get_or_create_group', get_local_group), \
+         patch.object(DeepseekV41MoE, 'dispatch_double_routing', dispatch_local), \
+         patch.object(DeepseekV41MoE, 'combine_double_routing', combine_local):
+        yield
+
+
 def compressor_state_block_size(model, ratio):
     # Compressor V2 ring mode requires block_size >= ratio + S - 1.
     # The same ring serves prompt chunks and fixed-width verification calls.
@@ -213,7 +243,15 @@ def run(args, tmp):
     fixture_mode = 'npugraph_ex' if args.write_reference else args.exe_mode
     cfg = make_fixture(tmp, args.source, args.recipe, args.dspark, fixture_mode)
     graph_mode = cfg.model_config.exe_mode == 'npugraph_ex'
-    dist.init_process_group('hccl', init_method=(tmp / 'rank0').as_uri(), rank=0, world_size=1)
+    local = args.comm_backend == 'local'
+    if local:
+        if cfg.parallel_config.world_size != 1 or cfg.model_config.exe_mode != 'eager':
+            raise ValueError('--comm-backend local requires single-rank eager execution')
+        if not dist.is_gloo_available():
+            raise RuntimeError('--comm-backend local requires PyTorch with Gloo support')
+    # Local mode only needs a CPU process group for rank queries and barriers.
+    dist.init_process_group('gloo' if local else 'hccl',
+                            init_method=(tmp / 'rank0').as_uri(), rank=0, world_size=1)
     calls = Counter()
     head = DeepseekV41ForCausalLM.forward_lm_head
     vision = DeepseekV41VisionModel.forward
@@ -263,6 +301,8 @@ def run(args, tmp):
 
     try:
         with ExitStack() as stack:
+            if local:
+                stack.enter_context(local_communication())
             stack.enter_context(fixture_patches(trace))
             stack.enter_context(patch.object(DeepseekV41ForCausalLM, 'forward_lm_head', checked_logits))
             stack.enter_context(patch.object(DeepseekV41VisionModel, 'forward', checked_vision))
@@ -300,7 +340,8 @@ def run(args, tmp):
         dist.destroy_process_group()
     if trace:
         diagnostics['reference'] = trace.finish(outputs[0], spec_steps)
-    print(json.dumps({'result': 'pass', 'exe_mode': args.exe_mode or cfg.model_config.exe_mode, 'calls': calls,
+    print(json.dumps({'result': 'pass', 'exe_mode': args.exe_mode or cfg.model_config.exe_mode,
+                      'comm_backend': args.comm_backend, 'calls': calls,
                       'finish': outputs[0].finish_reason, 'output': outputs[0].output_text,
                       'speculative_forwards': spec_steps, **diagnostics}), flush=True)
 
@@ -315,10 +356,15 @@ if __name__ == '__main__':
                         default=model_config_dir.joinpath('deepseek_v4_1_flash_rank_8_8ep_multimodal.yaml'))
     parser.add_argument('--dspark', action='store_true')
     parser.add_argument('--exe-mode', choices=('eager', 'npugraph_ex', *TILELANG_MODES), help='Override the execution mode in the recipe.')
+    parser.add_argument('--comm-backend', choices=('hccl', 'local'), default='hccl',
+                        help='Use HCCL (default) or local single-rank eager execution.')
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument('--write-reference', type=Path, metavar='DIR', help='Save matched eager outputs and cache states.')
     reference.add_argument('--compare-reference', type=Path, metavar='DIR', help='Compare each model step against a saved reference.')
     args = parser.parse_args()
+    if args.comm_backend == 'local' and (args.exe_mode not in (None, 'eager') or
+                                         args.write_reference or args.compare_reference):
+        parser.error('--comm-backend local requires eager execution without reference options')
     if args.write_reference and args.exe_mode != 'eager':
         parser.error('--write-reference requires --exe-mode eager')
     if args.compare_reference and args.exe_mode not in TILELANG_MODES:
