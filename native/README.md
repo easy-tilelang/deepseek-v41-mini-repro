@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash 仓库实现微缩版
 
-[executor_repro.py](executor_repro.py) 调用 cann-recipes-infer 的 `OfflineInference.generate()`，用合成图文和测试权重在一张 Ascend 950PR 上执行预填充和解码。文本主干为 6 层、隐藏维度 5120，视觉编码器为 1 层。`--dspark` 增加 3 层草稿模型和主模型验证。
+[executor_repro.py](executor_repro.py) 调用 cann-recipes-infer 的 `OfflineInference.generate()`，用合成图文和测试权重在单张 Ascend 950 系列卡上执行预填充和解码。文本主干为 6 层、隐藏维度 5120，视觉编码器为 1 层。`--dspark` 增加 3 层草稿模型和主模型验证。
 
 从仓库根目录执行 `bash run_native_repro.sh`，默认依次运行普通生成和 DSpark。也可指定 `normal` 或 `dspark` 单独运行一种模式。[启动脚本](../run_native_repro.sh)
 
@@ -32,19 +32,29 @@ python "$NATIVE_DIR/executor_repro.py" --source "$MODEL_SOURCE" --dspark
 
 脚本从子模块读取 `models/deepseek_v4_1/config/deepseek_v4_1_flash_rank_8_8ep_multimodal.yaml`，也可以用 `--recipe` 传入绝对路径。运行时覆盖为单 rank、假权重、普通专家路由和单卡 Engram。临时分词器、测试权重和输入均由脚本生成。单卡流程无需下载正式权重、词表、分片索引或图文数据集。固定的框架版本在导入执行器时就会导入 `datasets`，因此 Python 依赖仍包含这个包。当前选择 Ascend C 和普通专家路由，可省去 TileKernels、DeepGEMM 和离线权重转换工具。框架探测可选 TileLang 实现时会打印 `No module named 'tile_kernels'`，本配方继续使用 Ascend C 路径。
 
-模型检查通过且 HCCL 通信组正常关闭后，脚本输出 `"result": "pass"` 并以状态码 0 退出。`calls.vision` 和 `calls.prefill` 均为 1。开启 DSpark 时，`speculative_forwards` 会记录验证轮数。该用例检查执行路径、输出形状与有限非零 logits。真实权重的精度、吞吐与八卡融合通信需另行测试。
+模型检查通过且进程组正常关闭后，脚本输出 `"result": "pass"` 并以状态码 0 退出。`calls.vision` 和 `calls.prefill` 均为 1。开启 DSpark 时，`speculative_forwards` 会记录验证轮数。该用例检查执行路径、输出形状与有限非零 logits。真实权重的精度、吞吐与八卡融合通信需另行测试。
 
 在共享 950PR 主机上曾遇到 HCCL 退组时报 `507018`。若设备日志同时显示 `libscatter_aicpu_kernel.so` 缺少 `HcclLaunchAicpuCacheEvictKernel`，请核对该设备实际加载的 AICPU 算子包与主机 CANN 版本。遇到退组异常时，入口会以非零状态退出。
 
-### 在 HCCL 拓扑探测依赖缺失时运行单卡 eager
+### 用本地通信运行单卡 eager 或 TileLang decode
 
-默认使用 HCCL。如果设备和算子可以正常使用，但 HCCL 初始化因无法加载 `libdcmi.so` 而失败，可显式选择本地通信路径。该路径用 CPU Gloo 进程组处理框架的 rank 查询，MoE dispatch 和 combine 直接在本卡传递张量，主模型和 DSpark 都跳过 MC2 通信域创建。
+如果设备和算子可以正常使用，但 HCCL 初始化因无法加载 `libdcmi.so` 而失败，可通过 `--comm-backend local` 跳过 HCCL 初始化。该路径用 CPU Gloo 进程组处理框架的 rank 查询，MoE 在本卡路由，主模型和 DSpark 都跳过 MC2 通信域创建。TileLang 模式需要对应的 AscendC 或 PTO 工具链。[工具链及验收字段](#用-tilelang-分区执行-decode)
 
 ```bash
 ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --comm-backend local
+ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --exe-mode tilelang_ascendc --comm-backend local
+ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --exe-mode tilelang_pto --comm-backend local
 ```
 
-也可将 `all` 改为 `normal` 或 `dspark`。日志分别写入 `build/logs/normal_local.log` 和 `build/logs/dspark_local.log`，结果 JSON 的 `comm_backend` 为 `local`。该选项适用于单卡 eager，要求 PyTorch 支持 Gloo。图模式、TileLang 和参考对照命令使用默认的 HCCL 路径。直接运行 `executor_repro.py` 时也可传入 `--comm-backend local`。
+也可将 `all` 改为 `normal` 或 `dspark`。日志位于 `build/logs/`，结果 JSON 的 `comm_backend` 为 `local`。两种 TileLang 模式都会检查主模型及可选草稿模型的 `arithmetic_calls` 大于 0、`fallback_calls` 为 0。
+
+| 执行模式 | 普通生成日志 | DSpark 日志 |
+|---|---|---|
+| eager | `normal_local.log` | `dspark_local.log` |
+| AscendC | `normal_tilelang_ascendc_local.log` | `dspark_tilelang_ascendc_local.log` |
+| PTO | `normal_tilelang_pto_local.log` | `dspark_tilelang_pto_local.log` |
+
+本地通信要求单卡和支持 Gloo 的 PyTorch，直接运行 `executor_repro.py` 时也可传入 `--comm-backend local`。AscendC 和 PTO 本地模式已在 Ascend 950DT_9574、CANN 9.3.0 上通过普通生成和 DSpark。`npugraph_ex` 和参考对照命令使用默认的 HCCL 路径。
 
 ## 在单卡上编译 decode
 

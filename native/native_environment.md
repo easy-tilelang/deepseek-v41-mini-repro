@@ -1,6 +1,6 @@
 # 在 Ascend 950 上复建运行环境
 
-以下步骤面向 Linux x86_64、Python 3.12 和 Ascend 950PR。按顺序在同一个 Bash 终端运行。单卡也会初始化 HCCL。实测主机为 Ubuntu 24.04.4 LTS，使用驱动 25.7.rc1、CANN Toolkit 9.2.0 和同版本 Ascend 950 OPP。先按本机产品、架构和驱动安装 Toolkit、设备算子包及编译工具，确认 `npu-smi info` 能识别设备。Python 需有 venv 支持和同版本的开发头文件（`Python.h`，Ubuntu 软件包为 `python3.12-venv`、`python3.12-dev`）。编译用到 Git、tar、GCC/G++（实测 13.3，支持 C++17）、CMake（项目要求 3.16 及以上）、make 和 Ninja。系统环境配套见[昇腾软件安装说明](https://www.hiascend.com/document)。
+以下步骤面向 Linux x86_64、Python 3.12 和 Ascend 950PR。按顺序在同一个 Bash 终端运行。默认通信后端在单卡也会初始化 HCCL。实测主机为 Ubuntu 24.04.4 LTS，使用驱动 25.7.rc1、CANN Toolkit 9.2.0 和同版本 Ascend 950 OPP。先按本机产品、架构和驱动安装 Toolkit、设备算子包及编译工具，确认 `npu-smi info` 能识别设备。Python 需有 venv 支持和同版本的开发头文件（`Python.h`，Ubuntu 软件包为 `python3.12-venv`、`python3.12-dev`）。编译用到 Git、tar、GCC/G++（实测 13.3，支持 C++17）、CMake（项目要求 3.16 及以上）、make 和 Ninja。系统环境配套见[昇腾软件安装说明](https://www.hiascend.com/document)。
 
 完成第 1 节后，可在主仓根目录执行 `bash run_native_repro.sh`，由脚本初始化子模块、构建算子、准备模型文件并运行复现。也可按下文分步执行。外部代码仓以 Git 子模块管理，位于 `3rdparty/`。构建产物、模型文件与缓存统一放在主仓 `build/`（已加入 `.gitignore`）。[启动脚本](../run_native_repro.sh)
 

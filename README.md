@@ -5,7 +5,7 @@
 | 想验证什么 | 运行哪一版 | 实际执行的代码 |
 |---|---|---|
 | 观察视觉编码、Engram、KV 压缩、稀疏索引、MoE 和草稿模型如何参与前向计算 | 上游参考版，支持 Linux x86_64 CPU 或单卡 Ascend 950PR | 直接构造官方 `Transformer`，用 6 个 PyTorch 张量实现补齐上游算子接口。[参考版入口](upstream/upstream_repro.py) |
-| 验证图文请求能否经过调度器、设备算子和主模型，完成普通生成或 DSpark 草稿验证 | 昇腾原生版，单卡 Ascend 950PR | 由 `cann-recipes-infer` 的 `OfflineInference.generate()` 执行请求，并检查设备上的 logits。[原生版入口](native/executor_repro.py) |
+| 验证图文请求能否经过调度器、设备算子和主模型，完成普通生成或 DSpark 草稿验证 | 昇腾原生版，单卡 Ascend 950 | 由 `cann-recipes-infer` 的 `OfflineInference.generate()` 执行请求，并检查设备上的 logits。[原生版入口](native/executor_repro.py) |
 
 ## 运行复现
 
@@ -29,7 +29,12 @@ ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh
 
 省略 `ASCEND_RT_VISIBLE_DEVICES` 时，脚本优先通过 `npu-smi` 按 HBM 占用率选卡。无法取得数据时，改用 CANN 的 `asys info`。
 
-默认使用 HCCL。如果单卡环境的 HCCL 拓扑探测缺少 `libdcmi.so`，可以加 `--comm-backend local` 运行 eager。 [本地通信模式](native/README.md#在-hccl-拓扑探测依赖缺失时运行单卡-eager)
+默认使用 HCCL。如果单卡环境的 HCCL 拓扑探测缺少 `libdcmi.so`，可用 `--comm-backend local` 运行 eager、AscendC 或 PTO。以下两条命令分别用 AscendC 和 PTO 编译普通生成和 DSpark 的 decode。[本地通信模式](native/README.md#用本地通信运行单卡-eager-或-tilelang-decode)
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --exe-mode tilelang_ascendc --comm-backend local
+ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh all --exe-mode tilelang_pto --comm-backend local
+```
 
 按通信后端查看普通生成和 DSpark 日志的最后一行 JSON。只运行其中一个用例时，查看对应的日志文件。
 
@@ -37,8 +42,14 @@ ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh
 # 默认 HCCL
 tail -n 1 build/logs/normal.log build/logs/dspark.log
 
-# --comm-backend local
+# 本地通信 eager
 tail -n 1 build/logs/normal_local.log build/logs/dspark_local.log
+
+# 本地通信 AscendC
+tail -n 1 build/logs/normal_tilelang_ascendc_local.log build/logs/dspark_tilelang_ascendc_local.log
+
+# 本地通信 PTO
+tail -n 1 build/logs/normal_tilelang_pto_local.log build/logs/dspark_tilelang_pto_local.log
 ```
 
 要在单卡上编译并回放 decode，可运行 `ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh normal --exe-mode npugraph_ex`。将 `normal` 改为 `dspark` 可同时验证草稿模型的图回放。[图模式与验收字段](native/README.md#在单卡上编译-decode)

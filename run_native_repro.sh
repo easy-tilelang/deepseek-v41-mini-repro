@@ -25,7 +25,7 @@ set -euo pipefail
 
 usage() {
     echo "用法: bash ${0##*/} [normal|dspark|all] [--exe-mode eager|npugraph_ex|tilelang_ascendc|tilelang_pto] [--comm-backend hccl|local]"
-    echo "通信默认使用 hccl。local 用于单卡 eager，且不能与参考对照参数一起使用。"
+    echo "通信默认使用 hccl。local 用于单卡 eager、tilelang_ascendc 或 tilelang_pto，且不能与参考对照参数一起使用。"
     echo "可选对照参数: --write-reference DIR 或 --compare-reference DIR"
     echo "默认按顺序运行普通生成和 DSpark。"
 }
@@ -65,8 +65,9 @@ info() { printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
-if [[ $COMM_BACKEND == local && ( $EXE_MODE != eager || ${#REFERENCE_ARGS[@]} -ne 0 ) ]]; then
-    echo "--comm-backend local 仅支持 eager，且不能与参考对照参数一起使用。" >&2
+if [[ $COMM_BACKEND == local &&
+      ( ( $EXE_MODE != eager && $EXE_MODE != tilelang_ascendc && $EXE_MODE != tilelang_pto ) || ${#REFERENCE_ARGS[@]} -ne 0 ) ]]; then
+    echo "--comm-backend local 仅支持单卡 eager、tilelang_ascendc 或 tilelang_pto，且不能与参考对照参数一起使用。" >&2
     exit 2
 fi
 

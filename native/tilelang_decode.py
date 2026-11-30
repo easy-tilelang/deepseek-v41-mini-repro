@@ -66,12 +66,14 @@ class DecodeReports:
 
 
 @contextmanager
-def ordered_decode_backend(target):
-    import torchair
+def ordered_decode_backend(target, *, patch_hcom=True):
     from executor.utils import graph_utils
 
     reports = DecodeReports(target)
-    torchair.patch_for_hcom()
+    if patch_hcom:
+        import torchair
+
+        torchair.patch_for_hcom()
     with torch._dynamo.config.patch(inline_inbuilt_nn_modules=False), \
          patch.object(graph_utils, "compile_model_forward", reports.compile):
         yield reports

@@ -55,6 +55,7 @@ from models.deepseek_v4_1.utils.encoding_dsv4 import IMAGE_PLACEHOLDER
 
 
 TILELANG_MODES = {"tilelang_ascendc": "ascendc", "tilelang_pto": "pto"}
+LOCAL_EXEC_MODES = ('eager', *TILELANG_MODES)
 
 
 def make_fixture(path, source, recipe, dspark, exe_mode=None):
@@ -245,8 +246,9 @@ def run(args, tmp):
     graph_mode = cfg.model_config.exe_mode == 'npugraph_ex'
     local = args.comm_backend == 'local'
     if local:
-        if cfg.parallel_config.world_size != 1 or cfg.model_config.exe_mode != 'eager':
-            raise ValueError('--comm-backend local requires single-rank eager execution')
+        requested_mode = args.exe_mode or cfg.model_config.exe_mode
+        if cfg.parallel_config.world_size != 1 or requested_mode not in LOCAL_EXEC_MODES:
+            raise ValueError('--comm-backend local requires single-rank eager or TileLang execution')
         if not dist.is_gloo_available():
             raise RuntimeError('--comm-backend local requires PyTorch with Gloo support')
     # Local mode only needs a CPU process group for rank queries and barriers.
@@ -306,7 +308,7 @@ def run(args, tmp):
             stack.enter_context(fixture_patches(trace))
             stack.enter_context(patch.object(DeepseekV41ForCausalLM, 'forward_lm_head', checked_logits))
             stack.enter_context(patch.object(DeepseekV41VisionModel, 'forward', checked_vision))
-            audit = stack.enter_context(ordered_decode_backend(target)) if target else None
+            audit = stack.enter_context(ordered_decode_backend(target, patch_hcom=not local)) if target else None
             if args.write_reference:
                 stack.enter_context(matched_eager_decode())
             engine = OfflineInference(cfg)
@@ -357,14 +359,14 @@ if __name__ == '__main__':
     parser.add_argument('--dspark', action='store_true')
     parser.add_argument('--exe-mode', choices=('eager', 'npugraph_ex', *TILELANG_MODES), help='Override the execution mode in the recipe.')
     parser.add_argument('--comm-backend', choices=('hccl', 'local'), default='hccl',
-                        help='Use HCCL (default) or local single-rank eager execution.')
+                        help='Use HCCL (default) or local single-rank eager or TileLang execution.')
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument('--write-reference', type=Path, metavar='DIR', help='Save matched eager outputs and cache states.')
     reference.add_argument('--compare-reference', type=Path, metavar='DIR', help='Compare each model step against a saved reference.')
     args = parser.parse_args()
-    if args.comm_backend == 'local' and (args.exe_mode not in (None, 'eager') or
+    if args.comm_backend == 'local' and (args.exe_mode not in (None, *LOCAL_EXEC_MODES) or
                                          args.write_reference or args.compare_reference):
-        parser.error('--comm-backend local requires eager execution without reference options')
+        parser.error('--comm-backend local requires eager or TileLang execution without reference options')
     if args.write_reference and args.exe_mode != 'eager':
         parser.error('--write-reference requires --exe-mode eager')
     if args.compare_reference and args.exe_mode not in TILELANG_MODES:
