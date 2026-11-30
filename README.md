@@ -27,6 +27,8 @@ bash run_upstream_repro.sh
 ASCEND_RT_VISIBLE_DEVICES=0 bash run_native_repro.sh
 ```
 
+省略 `ASCEND_RT_VISIBLE_DEVICES` 时，脚本优先通过 `npu-smi` 按 HBM 占用率选卡。无法取得数据时，改用 CANN 的 `asys info`。
+
 默认使用 HCCL。如果单卡环境的 HCCL 拓扑探测缺少 `libdcmi.so`，可以加 `--comm-backend local` 运行 eager。 [本地通信模式](native/README.md#在-hccl-拓扑探测依赖缺失时运行单卡-eager)
 
 按通信后端查看普通生成和 DSpark 日志的最后一行 JSON。只运行其中一个用例时，查看对应的日志文件。

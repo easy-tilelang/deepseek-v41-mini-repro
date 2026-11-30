@@ -143,13 +143,13 @@ $PYTHON -c 'import torch_npu, cann_ops_transformer.ops, cann_ops_transformer_exp
     || die "导入自检失败, 请检查 CANN ($ASCEND_HOME_PATH) 是否提供 cann_ops_nn / cann_ops_transformer"
 
 # ---- 7. 选择 NPU 卡 ----
-pick_idle_card() {
+pick_idle_card_npu_smi() {
     local count id rate best_id="" best_rate=""
-    count=$(npu-smi info -l 2>/dev/null | awk -F: '/Total Count/ {gsub(/[^0-9]/, "", $2); print $2}')
+    count=$(npu-smi info -l 2>/dev/null | awk -F: '/Total Count/ {gsub(/[^0-9]/, "", $2); print $2}') || return 1
     [[ "$count" =~ ^[0-9]+$ ]] || return 1
     for ((id = 0; id < count; id++)); do
         rate=$(npu-smi info -t usages -i "$id" 2>/dev/null \
-            | awk -F: '/HBM Usage Rate/ {gsub(/[^0-9]/, "", $2); print $2}')
+            | awk -F: '/HBM Usage Rate/ {gsub(/[^0-9]/, "", $2); print $2}') || continue
         [[ "$rate" =~ ^[0-9]+$ ]] || continue
         if [[ -z "$best_rate" || "$rate" -lt "$best_rate" ]]; then
             best_rate=$rate
@@ -159,13 +159,48 @@ pick_idle_card() {
     [[ -n "$best_id" ]] && echo "$best_id"
 }
 
+pick_idle_card_asys() {
+    local hardware count id status
+    hardware=$(asys info -r hardware 2>/dev/null) || return 1
+    count=$(awk -F '|' '
+        $2 ~ /^[[:space:]]*NPU Count[[:space:]]*$/ {
+            gsub(/[[:space:]]/, "", $3)
+            print $3
+        }
+    ' <<< "$hardware")
+    [[ "$count" =~ ^[1-9][0-9]*$ ]] || return 1
+
+    for ((id = 0; id < count; id++)); do
+        status=$(asys info -r status -d "$id" 2>/dev/null) || continue
+        awk -F '|' -v id="$id" '
+            { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", $3) }
+            $2 == "Device ID: " id { found = 1 }
+            $2 == "HBM Total (MB)" && $3 ~ /^[0-9]+([.][0-9]+)?$/ { total = $3 + 0 }
+            $2 == "HBM Used (MB)" && $3 ~ /^[0-9]+([.][0-9]+)?$/ { used = $3 + 0 }
+            END {
+                if (found && total > 0 && used != "" && used <= total)
+                    printf "%d %.17g\n", id, used / total
+            }
+        ' <<< "$status"
+    done | awk '
+        NR == 1 || $2 < lowest { card = $1; lowest = $2 }
+        END { if (NR) print card; else exit 1 }
+    '
+}
+
 if [[ -n "${ASCEND_RT_VISIBLE_DEVICES:-}" ]]; then
     info "使用指定的 NPU 卡: $ASCEND_RT_VISIBLE_DEVICES"
 else
-    card=$(pick_idle_card) || true
-    [[ -n "${card:-}" ]] || die "无法自动选择 NPU 卡, 请手动 export ASCEND_RT_VISIBLE_DEVICES=<卡号>"
+    if card=$(pick_idle_card_npu_smi); then
+        card_tool=npu-smi
+    elif card=$(pick_idle_card_asys); then
+        card_tool=asys
+    else
+        die "npu-smi 和 asys 均未提供可用的 HBM 占用数据，请通过 ASCEND_RT_VISIBLE_DEVICES 指定 NPU 卡号"
+    fi
     export ASCEND_RT_VISIBLE_DEVICES="$card"
-    info "自动选择当前最空闲的 NPU 卡: $card"
+    info "通过 $card_tool 按 HBM 占用率自动选卡: $card"
 fi
 
 # ---- 8. 运行复现 ----
