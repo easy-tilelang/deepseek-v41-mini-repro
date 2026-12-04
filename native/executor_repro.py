@@ -212,10 +212,12 @@ def fixture_patches(trace=None):
             trace.caches.append(cache)
         return cache
 
+    from executor.model_loader import dummy_loader
+
     with patch.object(cache_utils, '_alloc_aligned_hbm_tensor', allocate_cache), \
          patch.object(DeepseekV41Model, '_init_model_cache_layout', init_cache_layout), \
          patch.object(AttnMetaData, 'get_state_block_size', compressor_state_block_size), \
-         patch('executor.model_loader.dummy_loader.initialize_dummy_weights', initialize), \
+         patch.object(dummy_loader, 'initialize_dummy_weights', initialize), \
          patch.object(DeepseekV41MoE, 'moe_infer_dispatch_combine', single_rank_moe):
         yield
 

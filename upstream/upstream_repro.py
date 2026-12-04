@@ -11,10 +11,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
+
+if TYPE_CHECKING:
+    import model
 
 
 FP8 = torch.float8_e4m3fn
@@ -131,11 +135,12 @@ def load_upstream(source, counts):
     for fn in (act_quant, fp4_act_quant, fp8_gemm, fp4_gemm, hc_split_sinkhorn, sparse_attn):
         setattr(kernel, fn.__name__, counted(fn))
     sys.modules['kernel'] = kernel
-    model = importlib.import_module('model')
-    return model
+    module = importlib.import_module('model')
+    globals()['model'] = module
+    return module
 
 
-def make_model(model):
+def make_model():
     from tokenizers import Tokenizer, models
 
     vocab_size = 128
@@ -192,11 +197,11 @@ def main():
     torch.set_default_dtype(torch.bfloat16)
     torch.manual_seed(41)
     counts = Counter()
-    model = load_upstream(options.source, counts)
+    load_upstream(options.source, counts)
     if options.device.startswith('npu'):
         model.ParallelEngramEmbedding.forward = engram_embedding_npu
     with torch.inference_mode(), NpuCopySign():
-        net, args = make_model(model)
+        net, args = make_model()
         initialize(net)
         net.to(options.device)
         for layer in net.modules():
